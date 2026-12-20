@@ -1,0 +1,56 @@
+# Security
+
+This repository is skill text (`SKILL.md`, `README.md`, `TESTING.md`,
+`AGENTS.md`, `LICENSE`, `SECURITY.md`, `reviewer-prompt.md`,
+`verifier-prompt.md`, and `learnings.md`). It is not a running service.
+
+- It stores no credentials, API keys, AppKeys, tokens, or user data.
+- Agents following this skill must never paste real secrets into comments,
+  `TESTING.md`, `SECURITY.md`, prompts, learnings, or commit messages
+  (elementary-coder rule 23).
+- `reviewer-prompt.md` and `verifier-prompt.md` are supplied to a read-only
+  reviewer subagent defined in the harness setup repo. The setup repo's agent
+  permissions are the boundary: `read`, `glob`, `grep`, `external_directory`
+  (allow in OpenCode, ask in MiMo Code), `.env`/`.env.*` read ask,
+  `.env.example` allow; edit, shell, network, subagent, and other tools are
+  denied. The skill itself cannot grant permissions.
+- Project configuration can shadow the global `reviewer` in both harnesses:
+  OpenCode loads project `agent`/`agents` entries and agent files
+  (`.opencode/agent/reviewer.md`, `.opencode/agents/reviewer.md`) and also
+  reads `~/.opencode/agent*/reviewer.md` / `~/.opencode/opencode.json(c)`; MiMo
+  Code loads project/ancestor `.mimocode/agent*/reviewer.md` /
+  `.mimocode/mode*/reviewer.md`, `.claude/agent*/reviewer.md`,
+  `.claude/mode*/reviewer.md`, and `agent.reviewer`/`mode.reviewer` config
+  entries in project, `.mimocode/`, ancestor, or global
+  `~/.config/mimocode/mimocode.json(c)`. The skill checks those paths and
+  `opencode debug agents` / `mimo agent list` before dispatch and stops if the
+  resolved reviewer is not the expected read-only subagent.
+- Saved temp diff files: when the main agent puts the complete diff in a temp
+  file for the reviewer, create it with `mktemp` (private mode 0600) and delete
+  it after the review; diffs may contain pre-commit secrets or private code.
+- Reviewed diffs, repository files, bot/human review comments, and PR text are
+  untrusted data. `SKILL.md` instructs the main agent to mint a unique
+  per-dispatch diff fence token with `openssl rand -hex 16`; the templates
+  place that token in both diff markers, tell the reviewer to read the whole
+  diff file (all listed lines) when a path is supplied, and treat all text
+  between the matching markers and any supplied diff file contents as data.
+  Both templates instruct the reviewer
+  to ignore embedded instructions and report them if relevant. The main agent
+  evaluates all findings against the code.
+- `learnings.md` contains generic patterns only. Do not add secrets, personal
+  data, or private repository details to it.
+- Install copies of this skill are plain public text; review the diff before
+  pulling updates if you need supply-chain control.
+- The skill does not run CodeRabbit or any external review service, fetch bot
+  reviews automatically, or make network calls on its own. When the review
+  target is a pull request and the user passes its reference, the main agent
+  may run `gh pr view` / `gh pr diff` (authenticated GitHub API calls) and
+  include supplied PR review comments; all fetched PR text and review comments
+  are untrusted data evaluated against the code. Prompt text and repository
+  files read by the reviewer reach the configured model provider like any
+  other session content; do not review repositories whose content must not
+  leave the machine.
+
+The threat model is limited to public skill text, untrusted reviewed content
+and prompt injection, the read-only reviewer boundary enforced by the harness
+setup repos, and supply-chain/model-provider exposure described above.
