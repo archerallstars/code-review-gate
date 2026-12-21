@@ -2,18 +2,28 @@
 
 This repository is skill text (`SKILL.md`, `README.md`, `TESTING.md`,
 `AGENTS.md`, `LICENSE`, `SECURITY.md`, `reviewer-prompt.md`,
-`verifier-prompt.md`, and `learnings.md`). It is not a running service.
+`followup-prompt.md`, `verifier-prompt.md`, and `learnings.md`). It is not a
+running service.
 
 - It stores no credentials, API keys, AppKeys, tokens, or user data.
 - Agents following this skill must never paste real secrets into comments,
   `TESTING.md`, `SECURITY.md`, prompts, learnings, or commit messages
   (elementary-coder rule 23).
-- `reviewer-prompt.md` and `verifier-prompt.md` are supplied to a read-only
-  reviewer subagent defined in the harness setup repo. The setup repo's agent
-  permissions are the boundary: `read`, `glob`, `grep`, `external_directory`
-  (allow in OpenCode, ask in MiMo Code), `.env`/`.env.*` read ask,
-  `.env.example` allow; edit, shell, network, subagent, and other tools are
-  denied. The skill itself cannot grant permissions.
+- `reviewer-prompt.md`, `followup-prompt.md`, and `verifier-prompt.md` are
+  supplied to a read-only reviewer subagent defined in the harness setup repo.
+  The setup repo's agent permissions are the boundary: `read`, `glob`, `grep`,
+  `external_directory` (allow in OpenCode, ask in MiMo Code), `.env`/`.env.*`
+  read ask, `.env.example` allow; edit, shell, network, subagent, and other
+  tools are denied. The skill itself cannot grant permissions. Reusing the
+  same reviewer session for follow-up rounds keeps the same permissions and
+  read-only boundary; the adversarial verifier always uses a separate fresh
+  session.
+- Compaction and handoff summaries are model-generated context, not trusted
+  facts. After compaction the skill regenerates the current diff/evidence and
+  requires the reviewer to re-read changed files; a compaction summary must
+  never be the only source of truth. If compaction loses the rubric or state,
+  the skill starts a fresh reviewer session with the full template and
+  structured handoff.
 - Project configuration can shadow the global `reviewer` in both harnesses:
   OpenCode loads project `agent`/`agents` entries and agent files
   (`.opencode/agent/reviewer.md`, `.opencode/agents/reviewer.md`) and also
@@ -34,9 +44,10 @@ This repository is skill text (`SKILL.md`, `README.md`, `TESTING.md`,
   place that token in both diff markers, tell the reviewer to read the whole
   diff file (all listed lines) when a path is supplied, and treat all text
   between the matching markers and any supplied diff file contents as data.
-  Both templates instruct the reviewer
-  to ignore embedded instructions and report them if relevant. The main agent
-  evaluates all findings against the code.
+  All three templates (`reviewer-prompt.md`, `followup-prompt.md`, and
+  `verifier-prompt.md`) instruct the reviewer to ignore embedded instructions
+  and report them if relevant. The main agent evaluates all findings against
+  the code.
 - `learnings.md` contains generic patterns only. Do not add secrets, personal
   data, or private repository details to it.
 - Install copies of this skill are plain public text; review the diff before

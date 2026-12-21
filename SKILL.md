@@ -1,6 +1,6 @@
 ---
 name: code-review-gate
-description: "Mandatory post-change code review gate for OpenCode and MiMo Code. Use after implementation and verification and before declaring work done, committing, pushing, or opening a pull request. Dispatches a fresh read-only reviewer subagent (and an adversarial verifier pass for sensitive diffs) with fixed prompt templates, requires fixing valid findings and re-review, and integrates with elementary-coder's SECURITY.md, TESTING.md, feature-doc, and rule-27 audit rules. Also use for an explicit audit pass."
+description: "Mandatory post-change code review gate for OpenCode and MiMo Code. Use after implementation and verification and before declaring work done, committing, pushing, or opening a pull request. Starts a fresh read-only reviewer session for the first round, reuses that session for follow-up rounds with proactive compaction at 60% context usage, and uses a separate fresh adversarial verifier pass for sensitive diffs. Uses fixed prompt templates, requires fixing valid findings and re-review, and integrates with elementary-coder's SECURITY.md, TESTING.md, feature-doc, and rule-27 audit rules. Also use for an explicit audit pass."
 ---
 
 # Code Review Gate
@@ -10,20 +10,29 @@ treated as final (declaring done, committing, pushing, or opening a pull
 request). It is the post-change control that catches defects the implementer
 cannot see.
 
-**Core principle:** fresh read-only reviewer subagents review the final diff
-using the fixed prompt templates below; the main agent owns every edit. Report
-every concrete issue, distinguish blocking from non-blocking findings, fix
-valid findings, and do not hand off a change while blocking findings remain
-open.
+**Core principle:** the first review round uses a fresh read-only reviewer
+session; follow-up rounds reuse that same session (compacting proactively
+before context degradation) so it keeps findings and repo context without
+paying setup cost every round. Sensitive-diff adversarial verification and
+audit passes use a separate fresh read-only session. The main agent owns
+every edit. Report every concrete issue, distinguish blocking from
+non-blocking findings, fix valid findings, and do not hand off a change while
+blocking findings remain open.
 
 ## Companion Files (relative to this skill directory)
 
-- `reviewer-prompt.md` — fixed primary reviewer prompt template. Read it from
-  disk, copy it verbatim, and fill only its header placeholders.
+- `reviewer-prompt.md` — fixed initial-round primary reviewer prompt template.
+  Read it from disk, copy it verbatim, and fill only its template placeholders.
+- `followup-prompt.md` — fixed follow-up-round prompt template for the same
+  reviewer session. Read it from disk, copy it verbatim, and fill only its
+  template placeholders. Do not resend the full initial rubric.
 - `verifier-prompt.md` — fixed adversarial verifier prompt template. Read it
-  from disk, copy it verbatim, and fill only its header placeholders.
+  from disk, copy it verbatim, and fill only its template placeholders.
 - `learnings.md` — accumulated review-failure patterns. Paste its content
-  verbatim into the prompt's `[LEARNINGS]` placeholder.
+  verbatim into the initial prompt's `[LEARNINGS]` placeholder; after
+  compaction, or when `learnings.md` changed since the prior round, paste the
+  full updated file into the follow-up prompt's
+  `[LEARNINGS_AFTER_COMPACTION]` placeholder too.
 
 Never paraphrase, shorten, reorder, or omit parts of the prompt templates.
 The main agent must not add a "only report blocking issues" filter or remove
@@ -147,7 +156,7 @@ run the gate.
    output-format template untouched. Never replace the template with a
    summary or a shorter list.
 
-4. **Dispatch a fresh read-only `reviewer` subagent.**
+4. **Dispatch a fresh read-only `reviewer` subagent for round 1.**
 
    **OpenCode:** first confirm the resolved `reviewer` is the global
    read-only agent. Before dispatch, check the reviewed repository for any
@@ -169,11 +178,11 @@ run the gate.
    confirm the exact read-only allowlist: `read`, `glob`, `grep`,
    `external_directory` allow, `.env`/`.env.*` read ask, `.env.example` allow;
    no edit/shell/network/other tools. If it cannot be confirmed, stop and ask
-   the user. Then use OpenCode's `subagent` tool to
+   the user. Then use OpenCode's `subagent` tool with `agent: "reviewer"` to
    start a fresh `reviewer` subagent. Set the description to a short label
    such as `Code review gate: <target>`. Never review your own change and
    never ask the reviewer to find the skill; paste the filled prompt into the
-   subagent.
+   subagent. Record the returned `sessionID` for follow-up rounds.
 
    **MiMo Code:** first confirm the resolved `reviewer` is the global
    read-only agent. Before dispatch, check the reviewed repository and its
@@ -209,15 +218,88 @@ run the gate.
    })
    ```
 
-   `spawn` returns an `actor_id` immediately. Wait for its completion
-   notification or collect the result with
+   `spawn` returns an `actor_id` immediately; record it for follow-up rounds.
+   Wait for its completion notification or collect the result with
    `actor({ operation: { action: "wait", actor_id: "<actor_id>" } })` /
    `status`; a `wait` timeout does not cancel the subagent — check `status`
    and wait again. Never treat a timeout or missing report as `Passed`. The
    `reviewer` agent is restricted to read, glob, and grep so it cannot edit
    files, run shell commands, fetch the web, or spawn subagents.
 
-5. **Run the adversarial verifier pass when triggered.** Trigger it when the
+5. **Follow-up rounds: reuse the primary reviewer session and compact
+   proactively.**
+
+   Keep the primary reviewer session from step 4 for the review-fix loop:
+   the OpenCode `sessionID`, or the MiMo `actor_id` (passed as
+   `to_actor_id` to `send`). Before starting any follow-up round, check the
+   reviewer session's current context usage:
+
+   - **Compaction threshold: 60% of the reviewer model's context window.**
+     That is about 600k tokens on a 1M-context model, about 120k on a
+     200k-context model, and scales automatically with the model's window.
+     Models degrade well before the hard limit (attention dilution, lost
+     details, instruction drift, and rubber-stamping), so do not wait until
+     the window is nearly full. If the harness does not report token usage,
+     estimate conservatively from the diff, files, and transcripts; if usage
+     or projection cannot be estimated, compact or reset to a fresh session
+     rather than risk crossing the threshold.
+   - If usage is already at or above 60%, or the next prompt is projected to
+     cross 60%, compact the reviewer session before dispatching the next
+     round using the harness's session-compaction mechanism when available.
+     Preserve a structured handoff block covering: review target/base/ref,
+     changed files and current diff path, prior findings with status and
+     rationale, estimator-vs-actor rows, claims/base-vs-head results,
+     adversarial-verifier notes, files/call sites already inspected, and open
+     questions. Drop raw file dumps, repeated reasoning, and obsolete hunks.
+     After compaction, regenerate the current diff and evidence, paste
+     `learnings.md` into `[LEARNINGS_AFTER_COMPACTION]`, and require the
+     reviewer to confirm the rubric is present, re-read changed files, and
+     report if compaction lost the rubric or handoff state.
+   - If the harness has no in-session compaction, compaction fails, or the
+     reviewer cannot confirm the rubric and handoff state after compaction,
+     start a fresh primary reviewer session instead: use
+     `reviewer-prompt.md` verbatim with the current diff/evidence and include
+     the structured handoff block in `[CLAIMS]`/`[BASE_BEHAVIOR]` context.
+     Never let a compaction summary be the only source of truth.
+
+   Prepare the follow-up prompt by reading `followup-prompt.md` verbatim and
+   replacing its placeholders: `[REPO_ROOT]`, `[TARGET_SUMMARY]`,
+   `[CHANGED_FILES]`, `[BASE_REF]`, `[MODE]`, `[ROUND_NUMBER]`,
+   `[CONTEXT_STATUS]` (usage and whether compaction ran), `[HANDOFF_STATE]`,
+   `[PRIOR_FINDINGS]`, `[FIX_SUMMARY]`, `[CLAIMS]`, `[BASE_BEHAVIOR]`,
+   `[CHECKS_RUN]`, `[LEARNINGS_AFTER_COMPACTION]`, `[DIFF_FENCE_TOKEN]`, and
+   `[DIFF]`. Mint a fresh fence token for each follow-up dispatch and fill it
+   before inserting the diff content; never run placeholder replacement over
+   diff text.
+
+   - **OpenCode:** call the `subagent` tool again with `agent: "reviewer"` and
+     the same `sessionID` (the existing reviewer session) and the filled
+     follow-up prompt. Do not spawn a new session for an ordinary follow-up
+     round. If reuse fails (unknown or expired session, or rejected call),
+     fall back to a fresh reviewer session with the full initial template and
+     the handoff block, and state why in the Round Summary.
+   - **MiMo Code:** send the filled follow-up prompt to the same reviewer
+     with `actor({ operation: { action: "send", to_actor_id: "<actor_id>",
+     content: "<filled follow-up prompt>" } })`. `send` wakes the idle
+     reviewer on its own history; wait for its completion notification or
+     poll `wait`/`status` again, and never treat a timeout as `Passed`.
+     On an unknown actor or failed recovery, fall back to a fresh reviewer
+     session with the handoff block and full initial template.
+
+   If the main agent cannot invoke the harness's session-compaction API, or
+   compaction fails, treat it as "compaction unavailable" and start a fresh
+   primary session with the full initial template and handoff block.
+
+   **Force a fresh primary session instead of reusing** when fixes are
+   substantive or architectural, or change behavior, task boundaries,
+   security, tests, guards, estimators, gates, or refusal behavior in a
+   substantive way; when the reviewer contradicts itself or materially missed
+   something; after at most 3 follow-up rounds per primary session; when a
+   second 60% crossing would require compaction (reset fresh instead of
+   performing the second compaction); or for any audit pass. Always use a
+   separate fresh session for the adversarial verifier.
+
+6. **Run the adversarial verifier pass when triggered.** Trigger it when the
    diff touches memory, weight, estimates, gates, limits, quotas, timeouts,
    caches, concurrency limits, resource accounting, security (auth, secrets,
    permissions, crypto, network calls, user data, filesystem paths,
@@ -236,13 +318,14 @@ run the gate.
      verifier dispatch.
    - Dispatch a second **fresh** read-only `reviewer` subagent using the same
      harness dispatch rules as step 4. Use a new session; never reuse the
-     primary reviewer's session.
+     primary reviewer's session for the verifier.
    - The verifier must attack every estimator row and claim with a concrete
      corner config and trace the executing path. If it contradicts the
      primary reviewer, re-evaluate against the code and re-run the primary
-     pass after any substantive fix.
+     review pass after any substantive fix (reusing the primary session when
+     reset triggers do not apply, or starting fresh when they do).
 
-6. **Evaluate findings carefully.** For each finding, check the actual code.
+7. **Evaluate findings carefully.** For each finding, check the actual code.
    - Fix valid **blocking** findings in the main agent.
    - Fix valid **non-blocking** findings when reasonable, or report them to
      the user and record why they were left as-is; never drop them silently.
@@ -256,13 +339,17 @@ run the gate.
        (rule 26; never paste review findings into it as a log),
      - feature docs when behavior or shipped flags changed (rule 27).
 
-7. **Re-review after substantive changes.** If fixes changed behavior, task
-   boundaries, security, tests, guards, or estimators in a substantive way,
-   dispatch another fresh primary review pass on the updated diff. Re-run
-   the adversarial verifier pass when its trigger still applies. Do not hand
-   off while blocking findings remain open.
+8. **Re-review after fixes.** For every follow-up round, reuse the primary
+   reviewer session with `followup-prompt.md` and the compaction rule above
+   unless a fresh-session reset trigger from step 5 applies. If fixes changed
+   behavior, task boundaries, security, tests, guards, or estimators in a
+   substantive way, the fresh-session trigger applies: dispatch a new primary
+   reviewer session with the full `reviewer-prompt.md` template on the updated
+   diff.
+   Re-run the adversarial verifier pass when its trigger still applies. Do
+   not hand off while blocking findings remain open.
 
-8. **Record the result.** On a same-round pass, add a short line to the
+9. **Record the result.** On a same-round pass, add a short line to the
    rule-24 Round Summary such as
    `code-review-gate: Passed (no blocking findings; 1 non-blocking finding reported)`
    and note whether the adversarial verifier ran. Do not create
@@ -273,6 +360,9 @@ run the gate.
 
 When the run is an audit pass on completed work:
 
+- Use a fresh primary reviewer session for the audit pass; do not reuse an
+  implementation-round reviewer session. The adversarial verifier pass is
+  required for audit mode and also uses a fresh session.
 - If the project keeps `docs/features/` (an application project), write the
   rule-27 audit file in the feature folder:
   - **Clean pass:** `docs/features/<slug>/AUDIT-REPORT-<YYYY-MM-DD>-<model>-<8hex>.md`.
@@ -331,14 +421,21 @@ and keep the template prompts unchanged.
 
 - Review the change yourself and skip the subagent ("I already checked").
 - Skip the OpenCode or MiMo Code pre-dispatch `reviewer` override check.
-- Paraphrase, shorten, or trim `reviewer-prompt.md` or `verifier-prompt.md`,
-  or add a "only report blocking issues" filter.
-- Omit the complete diff, base behavior, claims, checks-run evidence, or
-  `learnings.md` from the reviewer prompt.
+- Paraphrase, shorten, or trim `reviewer-prompt.md`, `followup-prompt.md`, or
+  `verifier-prompt.md`, or add a "only report blocking issues" filter.
+- Omit the complete diff, base behavior, claims, or checks-run evidence from
+  the reviewer prompt, omit `learnings.md` from the initial prompt, or omit
+  full/updated `learnings.md` from a post-compaction follow-up or a follow-up
+  after `learnings.md` changed.
 - Accept "conservative", "best effort", "documented", or "accepted
   trade-off" as an answer for a new refusal/guard/charge without checking
   base-vs-head behavior.
 - Reuse the primary reviewer session for the adversarial verifier pass.
+- Spawn a fresh primary reviewer every ordinary follow-up round instead of
+  reusing the loop session with `followup-prompt.md`, or let a reviewer
+  session pass 60% context usage without compacting first.
+- Trust stale file reads, prior verdicts, or a compaction summary without
+  re-reading the current working tree.
 - Review a stale diff after substantive fixes without another review pass.
 - Treat an actor wait timeout or missing report as a passed review.
 - Hand off or commit while the reviewer marked blocking Issues Found.
