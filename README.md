@@ -1,12 +1,15 @@
 # Code Review Gate
 
-A coding-agent skill. It starts a fresh read-only reviewer session to review
-the final diff after implementation and verification, reuses that session for
-follow-up rounds with proactive 60% context compaction, compacts the main
+A bounded coding-agent skill. It reviews the current task diff by default,
+starts a fresh read-only reviewer session for round 1, reuses that session
+for follow-up rounds with proactive 60% context compaction, compacts the main
 agent session at the same threshold, and uses a separate fresh adversarial
-verifier pass for sensitive diffs. It catches behavior regressions,
-guard/refusal mismatches, estimator-vs-actor gaps, missing tests or contract
-updates, and security issues.
+verifier pass for sensitive diffs. A normal gate task is capped at 3 review
+rounds (initial + 2 follow-ups) with user escalation before any extension or
+design/scope expansion; pre-existing out-of-scope issues go to a non-blocking
+backlog. It catches behavior regressions, guard/refusal mismatches,
+estimator-vs-actor gaps, missing tests or contract updates, and security
+issues within the task diff.
 
 Works with **OpenCode** and **MiMo Code**. Install the skill into the harness
 skills directory; the harness setup repo supplies the read-only `reviewer`
@@ -48,6 +51,26 @@ The full workflow lives in [SKILL.md](SKILL.md). In short:
   it never paraphrases, trims, or adds a “blocking only” filter. The first
   round uses the full reviewer template; later rounds reuse the same reviewer
   session with the compact follow-up template.
+- **Task-diff scope, backlog, and round budget:** for a review-comment fix,
+  small follow-up, or change on an existing PR, review the diff created by
+  that task (pre-task HEAD as base), not the whole PR branch against
+  `upstream/main`. Full-PR review is only for an explicit PR review request
+  or an audit pass. Findings in untouched, pre-existing code are reported as
+  `[backlog]` non-blocking items unless they are Critical security,
+  data-loss, or crash defects directly reachable from the changed code.
+  Count gate rounds per normal task: at most 3 rounds total (initial + 2
+  follow-ups), not reset by fresh reviewer sessions. Follow-up rounds verify
+  prior findings and review the full task diff for defects and regressions;
+  findings within the task diff keep the normal blocking calibration
+  (including round-1 misses), while new findings in untouched pre-existing
+  code outside the task diff stay in the non-blocking backlog unless Critical
+  security/data-loss/crash defects are directly reachable from the changed
+  code. If blocking findings remain after round 3 or fixes require
+  design/scope expansion (new catalog/schema format, decoder internals or
+  format support, UI-thread architecture, broad resource-accounting
+  redesign), stop and ask the user: extend by at most 2 additional rounds,
+  split into follow-up issues/PRs, accept/defer specific findings or backlog
+  items, or redesign/split the PR.
 - **Reviewer session reuse and compaction:** reuse the primary reviewer
   session across fix rounds for speed, cost, and continuity. Before a
   follow-up round, measure both the main-agent and reviewer context usage; at
@@ -55,10 +78,12 @@ The full workflow lives in [SKILL.md](SKILL.md). In short:
   first and preserve a structured handoff. Repeated compactions in the same reviewer
   session are allowed while the target and scope stay the same; the reviewer
   must confirm the rubric/handoff state and re-read changed files after every
-  compaction. Reset to a fresh reviewer session only on target/scope changes,
-  architecture or design-contract changes (including security trust-model
-  changes), reviewer contradictions or material misses, after at most 3
-  follow-up rounds, audit passes, or when harness compaction is
+  compaction. Reset to a fresh reviewer session only on target/scope changes
+  with user approval, architecture or design-contract changes (including
+  security trust-model changes, after user escalation), reviewer
+  contradictions or material misses, after at most 3 follow-up rounds in one
+  primary session (only reachable after a user-approved extension beyond the
+  normal 3-round task budget), audit passes, or when harness compaction is
   unavailable/fails or loses rubric/handoff state. Ordinary substantive fixes
   to behavior, tests, guards, estimators, gates, or refusal paths reuse the
   same session with `followup-prompt.md`. If context usage cannot be

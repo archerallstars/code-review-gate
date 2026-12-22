@@ -20,10 +20,26 @@ running the gate in a real harness.
       failure/lost state, and keeps the adversarial verifier separate and
       fresh
 - [x] `followup-prompt.md` requires rubric/handoff confirmation after
-      compaction, re-reading current files, prior-finding verification, full
+      compaction, re-reading current files, prior-finding verification,
       current-diff regression review, fence markers filled with a fresh token
-      minted by SKILL.md, and the same blocking/non-blocking/advisory
-      calibration
+      minted by SKILL.md, the same blocking/non-blocking/advisory calibration,
+      and `[backlog]` out-of-scope non-blocking handling
+- [x] `reviewer-prompt.md`, `followup-prompt.md`, and `verifier-prompt.md`
+      include the review-scope rule: review only the supplied target diff and
+      directly affected code, report untouched pre-existing issues as
+      non-blocking `[backlog]` items unless Critical security/data-loss/crash
+      directly reachable from changed code, and do not expand into a full-PR
+      audit
+- [x] `SKILL.md` defaults gate scope to the task diff (pre-task HEAD as base,
+      including clean-tree and mixed committed/uncommitted task changes)
+      rather than the full PR branch, limits normal gate tasks to 3 review
+      rounds total (initial + 2 follow-ups) regardless of fresh reviewer
+      resets, keeps pre-existing out-of-scope findings in the non-blocking
+      backlog while findings within the task diff (including round-1 misses)
+      keep blocking calibration, distinguishes the post-extension
+      per-session reset cap, and requires user escalation/approval before
+      budget extension (+2 max), scope expansion, or design/architecture work;
+      verifier contradiction re-reviews consume a task round
 - [x] `SKILL.md` prohibits stale file reads, prior-verdict trust, and
       compaction-summary-only rulings
 - [x] `SKILL.md` requires main-agent context checks at the same 60%
@@ -76,6 +92,9 @@ running the gate in a real harness.
 - [x] An OpenCode follow-up round reuses the same reviewer `sessionID` with
       `followup-prompt.md` and verifies prior findings against the updated diff
       (verified live in the skill and setup repo gate rounds)
+- [ ] A task-scoped gate stops at the 3-round task budget or design/scope
+      escalation point and asks the user instead of looping; out-of-scope
+      findings are reported as `[backlog]` non-blocking items
 - [ ] A reviewer session at or above the 60% context threshold is compacted
       before the next follow-up round (repeatedly if needed while the target
       and scope stay the same), or a fresh session with the handoff block is

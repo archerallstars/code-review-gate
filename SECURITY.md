@@ -35,13 +35,26 @@ running service.
   after each compaction, and fresh-session reset triggers mitigate this
   risk, but they are not a sandbox.
 - Follow-up rounds reuse the same reviewer session until a reset trigger
-  applies: target or scope change, substantive architecture or design
-  contract change (including security trust-model changes), reviewer
-  contradiction or material miss, the 3-follow-up-round cap, an audit pass,
+  applies: target or scope change (with user approval), substantive
+  architecture or design contract change (including security trust-model
+  changes, which require user escalation first), reviewer contradiction or
+  material miss, after at most 3 follow-up rounds in one primary session
+  (post-extension only; normal tasks stop at 3 review rounds), an audit pass,
   or compaction failure/lost rubric state. Ordinary substantive fixes to
   behavior, tests, guards, estimators, gates, or refusal paths do not by
   themselves trigger a reset, so prior reviewed content stays in context
-  longer; the controls above apply on every follow-up.
+  longer; the controls
+  above apply on every follow-up.
+- Bounded scope and round budget: the gate reviews the task diff by default
+  instead of the whole PR branch. Pre-existing out-of-scope findings are
+  non-blocking `[backlog]` items unless they are Critical security,
+  data-loss, or crash defects directly reachable from the changed code. A
+  normal gate task stops after 3 review rounds or when fixes require design/
+  scope expansion, and must ask the user before extending the budget or
+  widening scope. This limits review-time prompt-injection exposure and
+  keeps untouched pre-existing code outside the task diff from being
+  modified implicitly; any user-approved expansion follows the same
+  read-only reviewer boundary and data-only prompt rules.
 - Project configuration can shadow the global `reviewer` in both harnesses:
   OpenCode loads project `agent`/`agents` entries and agent files
   (`.opencode/agent/reviewer.md`, `.opencode/agents/reviewer.md`) and also
