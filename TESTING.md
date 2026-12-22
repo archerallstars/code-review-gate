@@ -13,9 +13,12 @@ running the gate in a real harness.
 - [x] `SKILL.md` reuses the primary reviewer session for follow-up rounds
       with `followup-prompt.md`, requires proactive compaction at 60% of the
       reviewer model context window (about 600k on a 1M model), preserves a
-      structured handoff, forces fresh sessions on substantive changes,
-      contradictions, round cap, second compaction, and audit passes, and
-      keeps the adversarial verifier in a separate fresh session
+      structured handoff, allows repeated compactions while target/scope stay
+      the same, forces fresh reviewer sessions only on target/scope changes,
+      architecture/design-contract or security-trust-model changes,
+      contradictions/material misses, round cap, audit passes, or compaction
+      failure/lost state, and keeps the adversarial verifier separate and
+      fresh
 - [x] `followup-prompt.md` requires rubric/handoff confirmation after
       compaction, re-reading current files, prior-finding verification, full
       current-diff regression review, fence markers filled with a fresh token
@@ -23,6 +26,13 @@ running the gate in a real harness.
       calibration
 - [x] `SKILL.md` prohibits stale file reads, prior-verdict trust, and
       compaction-summary-only rulings
+- [x] `SKILL.md` requires main-agent context checks at the same 60%
+      threshold before reviewer/verifier dispatches and after large review
+      reports, repeated main-agent compaction as needed with a private
+      structured handoff, OpenCode context-usage/compaction API commands,
+      and a reported fallback when compaction is unavailable/fails
+- [x] `SKILL.md` does not treat substantive behavior/test/estimator/gate/
+      refusal fixes or a second 60% crossing as reviewer reset triggers
 - [x] `reviewer-prompt.md` contains the mandatory estimator-vs-actor table,
       base-vs-head guard/refusal regression rule, non-blocking findings
       section, claims check, and required output format
@@ -63,14 +73,22 @@ running the gate in a real harness.
       read-only `reviewer` subagent, and returns the required output format
 - [ ] An OpenCode adversarial verifier pass returns the required
       `Adversarial Verification` format
-- [ ] An OpenCode follow-up round reuses the same reviewer `sessionID` with
+- [x] An OpenCode follow-up round reuses the same reviewer `sessionID` with
       `followup-prompt.md` and verifies prior findings against the updated diff
+      (verified live in the skill and setup repo gate rounds)
 - [ ] A reviewer session at or above the 60% context threshold is compacted
-      before the next follow-up round, or a fresh session with the handoff
-      block is used when compaction is unavailable
+      before the next follow-up round (repeatedly if needed while the target
+      and scope stay the same), or a fresh session with the handoff block is
+      used when compaction is unavailable/fails or loses rubric state
+- [x] OpenCode main-session API mechanics verified in a scratch session:
+      context usage returned `estimatedTotal`/`window.limit`, and queued
+      compaction ran (`compactionCount 1`, `compacted true`); the main-agent
+      handoff write/re-read/delete cycle and the 60% threshold crossing remain
+      prompt rules
 - [ ] A MiMo Code follow-up round reuses the same reviewer actor via `actor`
-      `send`, verifies prior findings, compacts or resets at the 60%
-      threshold, and the verifier uses a separate fresh session
+      `send`, verifies prior findings, compacts at the 60% threshold while
+      the target/scope stay the same, and the verifier uses a separate fresh
+      session
 - [ ] A MiMo Code gate run dispatches the read-only `reviewer` through `actor`
       and returns the required output format
 - [ ] The skill catches a seeded conservative-charge-in-hard-refusal

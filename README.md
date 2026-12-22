@@ -2,10 +2,11 @@
 
 A coding-agent skill. It starts a fresh read-only reviewer session to review
 the final diff after implementation and verification, reuses that session for
-follow-up rounds with proactive compaction at 60% context usage, and uses a
-separate fresh adversarial verifier pass for sensitive diffs. It catches
-behavior regressions, guard/refusal mismatches, estimator-vs-actor gaps,
-missing tests or contract updates, and security issues.
+follow-up rounds with proactive 60% context compaction, compacts the main
+agent session at the same threshold, and uses a separate fresh adversarial
+verifier pass for sensitive diffs. It catches behavior regressions,
+guard/refusal mismatches, estimator-vs-actor gaps, missing tests or contract
+updates, and security issues.
 
 Works with **OpenCode** and **MiMo Code**. Install the skill into the harness
 skills directory; the harness setup repo supplies the read-only `reviewer`
@@ -49,17 +50,28 @@ The full workflow lives in [SKILL.md](SKILL.md). In short:
   session with the compact follow-up template.
 - **Reviewer session reuse and compaction:** reuse the primary reviewer
   session across fix rounds for speed, cost, and continuity. Before a
-  follow-up round, measure context usage; at **60% of the reviewer model's
-  window** (about 600k on a 1M model) compact first and preserve a structured
-  handoff. The reviewer must re-read changed files and current diff after
-  compaction or resumed context; reset to a fresh session on substantive or
-  architectural changes (behavior, task boundaries, security, tests, guards,
-  estimators, gates, or refusal paths), reviewer contradictions or material
-  misses, after at most 3 follow-up rounds, when a second 60% crossing would
-  require compaction, for audit passes, or when harness compaction is
-  unavailable/fails. If context usage cannot be measured, estimate
-  conservatively and compact/reset rather than crossing the threshold. The
-  adversarial verifier always uses a separate fresh session.
+  follow-up round, measure both the main-agent and reviewer context usage; at
+  **60% of each session's model window** (about 600k on a 1M model) compact
+  first and preserve a structured handoff. Repeated compactions in the same reviewer
+  session are allowed while the target and scope stay the same; the reviewer
+  must confirm the rubric/handoff state and re-read changed files after every
+  compaction. Reset to a fresh reviewer session only on target/scope changes,
+  architecture or design-contract changes (including security trust-model
+  changes), reviewer contradictions or material misses, after at most 3
+  follow-up rounds, audit passes, or when harness compaction is
+  unavailable/fails or loses rubric/handoff state. Ordinary substantive fixes
+  to behavior, tests, guards, estimators, gates, or refusal paths reuse the
+  same session with `followup-prompt.md`. If context usage cannot be
+  measured, estimate conservatively and compact rather than crossing the
+  threshold. The adversarial verifier always uses a separate fresh session.
+- **Main-agent context management:** before each reviewer/verifier dispatch
+  and after large review reports, check the main session's context usage at
+  the same 60% threshold. Compact proactively (OpenCode:
+  `opencode api get "/api/experimental/session/$OPENCODE_SESSION_ID/context/usage"`
+  and `opencode api post "/api/session/$OPENCODE_SESSION_ID/compact" -d '{}'`)
+  with a private structured handoff written before compaction and verified
+  after it. If compaction is unavailable or fails, keep the handoff and
+  report the fallback.
 - **Evidence before review:** complete diff, base-vs-head behavior snapshots,
   explicit PR/commit/main-agent claims, and the checks already run (tests,
   lint/static analysis, cross-target checks when platform-sensitive).

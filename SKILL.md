@@ -1,6 +1,6 @@
 ---
 name: code-review-gate
-description: "Mandatory post-change code review gate for OpenCode and MiMo Code. Use after implementation and verification and before declaring work done, committing, pushing, or opening a pull request. Starts a fresh read-only reviewer session for the first round, reuses that session for follow-up rounds with proactive compaction at 60% context usage, and uses a separate fresh adversarial verifier pass for sensitive diffs. Uses fixed prompt templates, requires fixing valid findings and re-review, and integrates with elementary-coder's SECURITY.md, TESTING.md, feature-doc, and rule-27 audit rules. Also use for an explicit audit pass."
+description: "Mandatory post-change code review gate for OpenCode and MiMo Code. Use after implementation and verification and before declaring work done, committing, pushing, or opening a pull request. Starts a fresh read-only reviewer session for the first round, reuses that session for follow-up rounds with proactive 60% context compaction, compacts the main-agent session at the same threshold, and uses a separate fresh adversarial verifier pass for sensitive diffs. Uses fixed prompt templates, requires fixing valid findings and re-review, and integrates with elementary-coder's SECURITY.md, TESTING.md, feature-doc, and rule-27 audit rules. Also use for an explicit audit pass."
 ---
 
 # Code Review Gate
@@ -12,12 +12,15 @@ cannot see.
 
 **Core principle:** the first review round uses a fresh read-only reviewer
 session; follow-up rounds reuse that same session (compacting proactively
-before context degradation) so it keeps findings and repo context without
-paying setup cost every round. Sensitive-diff adversarial verification and
-audit passes use a separate fresh read-only session. The main agent owns
-every edit. Report every concrete issue, distinguish blocking from
-non-blocking findings, fix valid findings, and do not hand off a change while
-blocking findings remain open.
+before context degradation, as many times as needed while the review target
+and scope are unchanged) so it keeps findings and repo context without paying
+setup cost every round. The main agent also checks and compacts its own
+session at the same threshold so long review loops do not crowd out
+implementation context. Sensitive-diff adversarial verification and audit
+passes use a separate fresh read-only session. The main agent owns every
+edit. Report every concrete issue, distinguish blocking from non-blocking
+findings, fix valid findings, and do not hand off a change while blocking
+findings remain open.
 
 ## Companion Files (relative to this skill directory)
 
@@ -78,6 +81,54 @@ run the gate.
   rule-27 audit files after the review.
 
 ## Process
+
+**Context budget (main agent and reviewer):** Check context usage before
+every reviewer or verifier dispatch and again after recording a large review
+report. Both the main-agent session and the reviewer session use the same
+proactive threshold:
+
+- **Threshold: 60% of that session's model context window.** That is about
+  600k tokens on a 1M-context model, about 120k on a 200k-context model, and
+  scales with the model window. Models degrade before the hard limit, so do
+  not wait for the harness's automatic compaction trigger.
+- **OpenCode commands.** Read usage with
+  `opencode api get "/api/experimental/session/<sessionID>/context/usage"`
+  and compare `data.estimatedTotal` with `data.window.limit`. Use
+  `$OPENCODE_SESSION_ID` for the main session and the recorded `sessionID`
+  for the reviewer. Queue compaction with
+  `opencode api post "/api/session/<sessionID>/compact" -d '{}'`; it runs
+  before the next model call. On MiMo Code, use the harness's session
+  compaction mechanism when available.
+- **Repeated compaction is allowed.** Compact again whenever a session
+  crosses 60% while the work stays on the same target and scope. There is no
+  cap on compactions in one session.
+- **Main-agent handoff before compaction.** Write a private temp handoff
+  with `mktemp` using a recognizable prefix outside the repo (for example
+  `/tmp/code-review-gate-handoff.XXXXXX`, mode 0600), so it can be
+  re-discovered after compaction; mention the path in the step that queues
+  compaction and include it in the handoff header. Cover the objective,
+  review target/base, current diff path, round number and reviewer session
+  ID, prior findings and status, fixes/tests state, verifier status, and open
+  questions. After compaction, find and re-read the handoff and confirm that
+  state survived. If summary state is missing but the handoff is intact,
+  restate it from the handoff, verify it against current files and tests
+  rather than trusting it as proof, and continue. If the handoff itself
+  cannot be read or key state cannot be restored, treat it as lost state
+  and use the fallback below. Delete the handoff when the task is done.
+- **Reviewer handoff before compaction.** Preserve the structured reviewer
+  handoff described in step 5 and require the reviewer to confirm the
+  rubric, calibration, security/contract checks, handoff state, and failure
+  patterns after every compaction.
+- **Fallbacks.** If usage is not reported, estimate conservatively from the
+  diff, files, reports, and transcript; if usage or the next prompt cannot
+  be estimated, compact before dispatching the next round. If the harness
+  has no compaction mechanism, compaction fails, or compacted state and the
+  handoff cannot be recovered: keep the main-agent handoff, report the
+  fallback, and ask the user to compact or continue in a fresh main session
+  before more large dispatches; for the reviewer, start a fresh primary
+  reviewer session with the full `reviewer-prompt.md` template and the
+  structured handoff in `[CLAIMS]`/`[BASE_BEHAVIOR]` context. Never let a
+  compaction summary be the only source of truth.
 
 1. **Confirm the review target, base ref, and evidence.** With no explicit
    argument, review uncommitted changes: run `git status --short`, collect
@@ -170,7 +221,8 @@ run the gate.
    Also inspect `~/.opencode/agent*/reviewer.md`,
    `~/.opencode/opencode.json(c)`, and any unexpected `reviewer` entry in
    global config; the expected global adapter is
-   `~/.config/opencode/agents/reviewer.md`. If any override exists, stop and
+   `~/.config/opencode/agents/reviewer.md`. Apply the context budget rule to
+   the main session before this first dispatch too. If any override exists, stop and
    ask the user to remove or rename it before running the gate. Run
    `opencode debug agents` from the repository root and confirm `reviewer` is
    `mode: subagent` with the global read-only adapter's description/role;
@@ -231,8 +283,9 @@ run the gate.
 
    Keep the primary reviewer session from step 4 for the review-fix loop:
    the OpenCode `sessionID`, or the MiMo `actor_id` (passed as
-   `to_actor_id` to `send`). Before starting any follow-up round, check the
-   reviewer session's current context usage:
+   `to_actor_id` to `send`). Before starting any follow-up round, apply the
+   context budget rule above to both the main session and the reviewer
+   session:
 
    - **Compaction threshold: 60% of the reviewer model's context window.**
      That is about 600k tokens on a 1M-context model, about 120k on a
@@ -241,20 +294,24 @@ run the gate.
      details, instruction drift, and rubber-stamping), so do not wait until
      the window is nearly full. If the harness does not report token usage,
      estimate conservatively from the diff, files, and transcripts; if usage
-     or projection cannot be estimated, compact or reset to a fresh session
-     rather than risk crossing the threshold.
+     or projection cannot be estimated, compact before dispatching the next
+     round.
    - If usage is already at or above 60%, or the next prompt is projected to
      cross 60%, compact the reviewer session before dispatching the next
-     round using the harness's session-compaction mechanism when available.
-     Preserve a structured handoff block covering: review target/base/ref,
-     changed files and current diff path, prior findings with status and
-     rationale, estimator-vs-actor rows, claims/base-vs-head results,
-     adversarial-verifier notes, files/call sites already inspected, and open
-     questions. Drop raw file dumps, repeated reasoning, and obsolete hunks.
-     After compaction, regenerate the current diff and evidence, paste
-     `learnings.md` into `[LEARNINGS_AFTER_COMPACTION]`, and require the
-     reviewer to confirm the rubric is present, re-read changed files, and
-     report if compaction lost the rubric or handoff state.
+     round using the harness's session-compaction mechanism (OpenCode:
+     `opencode api post "/api/session/<reviewer_session_id>/compact" -d '{}'`
+     after checking its usage with the context-usage endpoint above).
+     Repeated compactions in the same reviewer session are allowed while
+     the target and scope stay the same. Preserve a structured handoff block
+     covering: review target/base/ref, changed files and current diff path,
+     prior findings with status and rationale, estimator-vs-actor rows,
+     claims/base-vs-head results, adversarial-verifier notes, files/call
+     sites already inspected, and open questions. Drop raw file dumps,
+     repeated reasoning, and obsolete hunks. After every compaction,
+     regenerate the current diff and evidence, paste `learnings.md` into
+     `[LEARNINGS_AFTER_COMPACTION]`, and require the reviewer to confirm the
+     rubric is present, re-read changed files, and report if compaction lost
+     the rubric or handoff state.
    - If the harness has no in-session compaction, compaction fails, or the
      reviewer cannot confirm the rubric and handoff state after compaction,
      start a fresh primary reviewer session instead: use
@@ -286,18 +343,19 @@ run the gate.
      On an unknown actor or failed recovery, fall back to a fresh reviewer
      session with the handoff block and full initial template.
 
-   If the main agent cannot invoke the harness's session-compaction API, or
-   compaction fails, treat it as "compaction unavailable" and start a fresh
-   primary session with the full initial template and handoff block.
-
-   **Force a fresh primary session instead of reusing** when fixes are
-   substantive or architectural, or change behavior, task boundaries,
-   security, tests, guards, estimators, gates, or refusal behavior in a
-   substantive way; when the reviewer contradicts itself or materially missed
-   something; after at most 3 follow-up rounds per primary session; when a
-   second 60% crossing would require compaction (reset fresh instead of
-   performing the second compaction); or for any audit pass. Always use a
-   separate fresh session for the adversarial verifier.
+   **Force a fresh primary reviewer session instead of reusing** only when
+   the review target or scope changes (different PR, branch, base, or
+   unrelated new scope); fixes change the architecture or design contract
+   in a substantive way, including a security or trust-boundary model
+   change; the reviewer contradicts itself or materially missed something;
+   after at most 3 follow-up rounds in one primary session; or for any audit
+   pass. Ordinary substantive fixes to behavior, tests, guards, estimators,
+   gates, or refusal paths do not trigger a reset: reuse the session with
+   `followup-prompt.md`, which re-reads current files and reviews the full
+   current diff. Compaction failure or lost rubric/handoff state is handled
+   by the fallback above. Repeated 60% compactions in the same reviewer
+   session are allowed while the target and scope stay the same. Always use
+   a separate fresh session for the adversarial verifier.
 
 6. **Run the adversarial verifier pass when triggered.** Trigger it when the
    diff touches memory, weight, estimates, gates, limits, quotas, timeouts,
@@ -316,9 +374,10 @@ run the gate.
      & contract check, and estimator table), `[LEARNINGS]`,
      `[DIFF_FENCE_TOKEN]`, and `[DIFF]`. Mint a fresh fence token for this
      verifier dispatch.
-   - Dispatch a second **fresh** read-only `reviewer` subagent using the same
-     harness dispatch rules as step 4. Use a new session; never reuse the
-     primary reviewer's session for the verifier.
+   - Apply the context budget rule to the main session, then dispatch a
+     second **fresh** read-only `reviewer` subagent using the same harness
+     dispatch rules as step 4. Use a new session; never reuse the primary
+     reviewer's session for the verifier.
    - The verifier must attack every estimator row and claim with a concrete
      corner config and trace the executing path. If it contradicts the
      primary reviewer, re-evaluate against the code and re-run the primary
@@ -340,19 +399,22 @@ run the gate.
      - feature docs when behavior or shipped flags changed (rule 27).
 
 8. **Re-review after fixes.** For every follow-up round, reuse the primary
-   reviewer session with `followup-prompt.md` and the compaction rule above
-   unless a fresh-session reset trigger from step 5 applies. If fixes changed
-   behavior, task boundaries, security, tests, guards, or estimators in a
-   substantive way, the fresh-session trigger applies: dispatch a new primary
-   reviewer session with the full `reviewer-prompt.md` template on the updated
-   diff.
+   reviewer session with `followup-prompt.md`, the context budget rule above,
+   and the compaction rule unless a fresh-session reset trigger from step 5
+   applies. Do not start a fresh session merely because fixes are substantive
+   or change behavior, tests, guards, estimators, gates, or refusal paths;
+   the follow-up template re-reads current files and reviews the full current
+   diff. When a reset trigger applies, dispatch a new primary reviewer
+   session with the full `reviewer-prompt.md` template on the updated diff
+   and state the reset reason in the Round Summary.
    Re-run the adversarial verifier pass when its trigger still applies. Do
    not hand off while blocking findings remain open.
 
 9. **Record the result.** On a same-round pass, add a short line to the
    rule-24 Round Summary such as
    `code-review-gate: Passed (no blocking findings; 1 non-blocking finding reported)`
-   and note whether the adversarial verifier ran. Do not create
+   and note whether the adversarial verifier ran, any main-agent compaction
+   that ran, and any fresh reviewer reset reason. Do not create
    `AUDIT-REPORT` or `BUG-REPORT` for same-round fixes. In audit mode, write
    the rule-27 audit file described below.
 
@@ -431,9 +493,13 @@ and keep the template prompts unchanged.
   trade-off" as an answer for a new refusal/guard/charge without checking
   base-vs-head behavior.
 - Reuse the primary reviewer session for the adversarial verifier pass.
-- Spawn a fresh primary reviewer every ordinary follow-up round instead of
-  reusing the loop session with `followup-prompt.md`, or let a reviewer
-  session pass 60% context usage without compacting first.
+- Spawn a fresh primary reviewer every ordinary follow-up round (including
+  merely because fixes are substantive) instead of reusing the loop session
+  with `followup-prompt.md`, or let a reviewer session pass 60% context
+  usage without compacting first.
+- Let the main agent's own session pass 60% context usage across review
+  rounds without compacting (or, when compaction is unavailable, fails, or
+  loses state, without preserving and reporting a structured handoff).
 - Trust stale file reads, prior verdicts, or a compaction summary without
   re-reading the current working tree.
 - Review a stale diff after substantive fixes without another review pass.

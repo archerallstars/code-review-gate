@@ -19,11 +19,29 @@ running service.
   read-only boundary; the adversarial verifier always uses a separate fresh
   session.
 - Compaction and handoff summaries are model-generated context, not trusted
-  facts. After compaction the skill regenerates the current diff/evidence and
-  requires the reviewer to re-read changed files; a compaction summary must
-  never be the only source of truth. If compaction loses the rubric or state,
-  the skill starts a fresh reviewer session with the full template and
-  structured handoff.
+  facts. Repeated compaction is allowed while the target and scope stay the
+  same. After every compaction the skill regenerates the current
+  diff/evidence and requires the reviewer to re-read changed files; a
+  compaction summary must never be the only source of truth. If compaction
+  loses the rubric or state, the skill starts a fresh reviewer session with
+  the full template and structured handoff. Main-agent compaction handoffs
+  are written with `mktemp` using a recognizable prefix (private mode 0600)
+  so they can be re-discovered after compaction, deleted when the task ends,
+  and treated as untrusted state to verify rather than proof.
+- Prompt-injected text from previously reviewed files or review reports can
+  persist in a reused reviewer session across follow-up rounds and in
+  compacted summaries. The read-only allowlist, data-only instructions,
+  required re-read of current files and diff, rubric/handoff confirmation
+  after each compaction, and fresh-session reset triggers mitigate this
+  risk, but they are not a sandbox.
+- Follow-up rounds reuse the same reviewer session until a reset trigger
+  applies: target or scope change, substantive architecture or design
+  contract change (including security trust-model changes), reviewer
+  contradiction or material miss, the 3-follow-up-round cap, an audit pass,
+  or compaction failure/lost rubric state. Ordinary substantive fixes to
+  behavior, tests, guards, estimators, gates, or refusal paths do not by
+  themselves trigger a reset, so prior reviewed content stays in context
+  longer; the controls above apply on every follow-up.
 - Project configuration can shadow the global `reviewer` in both harnesses:
   OpenCode loads project `agent`/`agents` entries and agent files
   (`.opencode/agent/reviewer.md`, `.opencode/agents/reviewer.md`) and also
